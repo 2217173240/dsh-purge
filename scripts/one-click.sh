@@ -17,7 +17,7 @@ REPO="$(cd "$(dirname "$0")/.." && pwd)"
 DSH_HOME_DIR="${DSH_HOME:-$HOME/.dsh}"
 PROFILE="desktop"
 HOST_ARG=""
-SYNC_MODE="copy"
+SYNC_MODE="auto"
 DRY_RUN=0
 SKIP_SNAPSHOT=0
 
@@ -40,24 +40,44 @@ while [ $# -gt 0 ]; do
   esac
 done
 
+# auto 模式：若目标已是符号链接则保持 link，否则用 copy（无意外替换）。
+if [ "$SYNC_MODE" = "auto" ]; then
+  if [ -L "$DSH_HOME_DIR/profiles/$PROFILE/node_modules/dsh-purge" ]; then
+    SYNC_MODE="link"
+  else
+    SYNC_MODE="copy"
+  fi
+fi
+
 echo "== dsh-purge one-click =="
 echo "repo:    $REPO"
 echo "profile: $PROFILE"
 echo "mode:    $([ "$DRY_RUN" -eq 1 ] && echo dry-run || echo apply) / sync=$SYNC_MODE"
 
-# 1. 环境与版本对齐检查
+# 1. 环境与版本对齐检查（DSH / Cordis / Node / Protocol / Power / REA / ARTEX）
 node --input-type=module -e '
 import fs from "node:fs";
 import * as core from "'"$REPO"'/lib/core.js";
+import * as power from "'"$REPO"'/lib/power.js";
+import * as startupCache from "'"$REPO"'/lib/startup-cache.js";
+import * as artex from "'"$REPO"'/lib/artex/index.js";
+const dshHome = process.env.DSH_HOME || core.findDshHome();
 const aiBase = "'"$HOST_ARG"'" || core.findAiBase() || "";
 const compat = aiBase ? core.hostCompat(aiBase) : { known: false, ok: null, host: "", target: core.liveHostTargets().join(" / "), protocol: null, protocolOk: null };
 let cordisVer = "";
 try { if (aiBase) cordisVer = JSON.parse(fs.readFileSync(aiBase + "/cordis/package.json", "utf8")).version || ""; } catch {}
+const pwr = power.readPowerFile(dshHome);
+const reaSpec = startupCache.configuredReaSpec(dshHome);
+const reaCache = reaSpec ? startupCache.resolveReaNpxCache(reaSpec.spec) : null;
+const artexStatus = await artex.probeArtexHealth();
 console.log("node:    " + process.version);
 console.log("host:    " + (aiBase || "(not found)"));
 console.log("dsh:     " + (compat.host || "unknown") + " (targets: " + compat.target + ", ok=" + compat.ok + ")");
 console.log("cordis:  " + (cordisVer || "unknown"));
 console.log("proto:   " + (compat.protocol ?? "n/a") + (compat.protocolOk === null ? "" : " (ok=" + compat.protocolOk + ")"));
+console.log("power:   " + (pwr.enabled ? "ON" : "OFF") + " (" + pwr.source + ")");
+console.log("rea:     " + (reaSpec ? reaSpec.spec + " (npx_cache=" + (reaCache ? "hit" : "miss") + ")" : "unconfigured"));
+console.log("artex:   " + (artexStatus.ready ? "ready " + artexStatus.url + (artexStatus.version ? " v" + artexStatus.version : "") : "offline (" + artexStatus.url + ", " + artexStatus.reason + ")"));
 '
 
 # 2. 漂移体检
@@ -84,7 +104,22 @@ else
   echo "跳过 sync：未找到 $DSH_HOME_DIR/profiles/$PROFILE/node_modules"
 fi
 
-# 4. 快照（仅在尚未拍过当前宿主版本快照且未指定 --skip-snapshot 时）
+# 4. 密封桌面端自动解包（仅当未指定 --host 且 app.asar 仍在时触发）
+if [ -z "$HOST_ARG" ]; then
+  node --input-type=module -e '
+import fs from "node:fs";
+import * as core from "'"$REPO"'/lib/core.js";
+import { renameAsarAside } from "'"$REPO"'/lib/extract-asar.js";
+if (core.desktopAsarStillSealed()) {
+  const res = await core.openSealedDesktopHost({ forApply: true });
+  if (res.extracted && res.archive) core.writeUnpackedAsarStamp(res.archive);
+  if (res.asar && fs.existsSync(res.asar)) renameAsarAside(res.asar);
+  console.log("unpacked sealed app.asar -> " + (res.aiBase || "(none)"));
+}
+'
+fi
+
+# 5. 快照（仅在未指定 --skip-snapshot 时）
 if [ "$SKIP_SNAPSHOT" -eq 0 ]; then
   echo ""
   echo "== snapshot host =="

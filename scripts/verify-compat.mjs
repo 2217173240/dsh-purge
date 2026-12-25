@@ -11,13 +11,19 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
+import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { findWithTiers } from "../lib/anchor-match.js";
 import { anchorTextFor } from "../lib/anchor.js";
+import { buildEvidenceHandoff, probeArtexHealth } from "../lib/artex/index.js";
 import { capabilityProtocolText } from "../lib/capability-protocol.js";
+import { acquireMaintenanceLock } from "../lib/maintenance-lock.js";
+import { createNativeToolGuard, isToolLeak, sanitizeReplay, TOOL_FORMAT_RETRY_CODE } from "../lib/native-tool-compat.js";
+import { isPowerOn, readPowerFile, resetPowerCache, writePowerFile } from "../lib/power.js";
+import { presetDecision, readLayerFlags, scopeMode, shouldInjectForContext } from "../lib/preset-scope.mjs";
 import {
   ALL_PATCHES,
   applyPatches,
@@ -136,7 +142,62 @@ function verifyUnit() {
     assert.ok(!/toolFilter:/.test(yml), `${preset} must not use removed toolFilter`);
   }
 
-  // 4. 插件自身关键 JS 语法检查
+  // 4. power.js 开关与写穿缓存
+  const pwrTmp = fs.mkdtempSync(path.join(os.tmpdir(), "dsh-purge-pwr-"));
+  try {
+    resetPowerCache();
+    assert.equal(isPowerOn(pwrTmp), true);
+    writePowerFile(pwrTmp, false);
+    assert.equal(isPowerOn(pwrTmp), false);
+    assert.equal(readPowerFile(pwrTmp).enabled, false);
+    writePowerFile(pwrTmp, true);
+    assert.equal(isPowerOn(pwrTmp), true);
+  } finally {
+    fs.rmSync(pwrTmp, { recursive: true, force: true });
+  }
+
+  // 5. preset-scope.mjs 细粒度与 fail-closed 检查
+  assert.equal(scopeMode({ presetMode: "bogus" }), "invalid");
+  assert.equal(presetDecision({ presetMode: "bogus" }, "standard").allowed, false);
+  assert.equal(presetDecision({ presetMode: "allowlist", includePresets: ["rea"] }, "rea").allowed, true);
+  assert.equal(presetDecision({ presetMode: "allowlist", includePresets: ["rea"] }, "standard").allowed, false);
+  assert.equal(presetDecision({ presetMode: "exclude", excludePresets: ["minimal"] }, "Minimal").allowed, false);
+  assert.equal(shouldInjectForContext({ enabled: true, excludeSessions: ["s1"] }, { sessionId: "s1" }).allowed, false);
+  assert.deepEqual(readLayerFlags({ layers: { protocol: false } }), { main: true, protocol: false, anchor: true });
+
+  // 6. native-tool-compat.js 流式 DSML 检测与单次重试
+  assert.equal(isToolLeak("```xml\n<DSML|invoke name=\"x\"></DSML|invoke>\n```"), false);
+  assert.equal(isToolLeak("<DSML|invoke name=\"bash\"></DSML|invoke>"), true);
+  const cleaned = sanitizeReplay([
+    { role: "assistant", content: [{ type: "reasoning", text: "old" }, { type: "text", text: "<DSML|invoke name=\"x\"></DSML|invoke>" }], source: { replayState: "bad" } },
+    { role: "user", content: [{ type: "text", text: "next" }] },
+  ]);
+  assert.equal(cleaned.changed, true);
+  assert.equal(cleaned.messages[0].source.replayState, undefined);
+
+  // 7. maintenance-lock.js 互斥锁与释放
+  const lockTmp = fs.mkdtempSync(path.join(os.tmpdir(), "dsh-purge-lock-"));
+  try {
+    const release = acquireMaintenanceLock(lockTmp);
+    assert.throws(() => acquireMaintenanceLock(lockTmp), (err) => err?.code === "MAINTENANCE_BUSY");
+    release();
+    const release2 = acquireMaintenanceLock(lockTmp);
+    release2();
+  } finally {
+    fs.rmSync(lockTmp, { recursive: true, force: true });
+  }
+
+  // 8. ARTEX 证据交接包结构
+  const handoff = buildEvidenceHandoff({
+    sessionId: "sess-1",
+    findings: [{ title: "Auth issue", severity: "high", target: "http://example.local", evidenceRef: "ev-1" }],
+    reaEvidence: { bundleId: "b-1", artifact: "app.bin", summary: "ok" },
+  });
+  assert.equal(handoff.schema, "dsh-purge.evidence-handoff.v1");
+  assert.equal(handoff.findings.length, 1);
+  assert.equal(handoff.rea.bundleId, "b-1");
+
+  // 9. 插件自身关键 JS 语法检查
   checkSyntax([
     path.join(REPO, "lib", "core.js"),
     path.join(REPO, "lib", "anchor-match.js"),
@@ -144,9 +205,69 @@ function verifyUnit() {
     path.join(REPO, "lib", "capability-protocol.js"),
     path.join(REPO, "lib", "index.js"),
     path.join(REPO, "lib", "reapply.js"),
+    path.join(REPO, "lib", "power.js"),
+    path.join(REPO, "lib", "preset-scope.mjs"),
+    path.join(REPO, "lib", "native-tool-compat.js"),
+    path.join(REPO, "lib", "maintenance-lock.js"),
+    path.join(REPO, "lib", "artex", "index.js"),
     path.join(REPO, "bin", "dsh-purge.js"),
   ]);
   console.log("[PASS] unit checks");
+}
+
+async function verifyAsyncModules() {
+  // 流式 DSML 守卫：首轮发重试码，次轮终止；不缓冲正常 chunk。
+  const guard = createNativeToolGuard();
+  const baseOpts = { provider: "custom", model: "deepseek-v4.1-flash", tools: [{ name: "bash" }], messages: [], signal: new AbortController().signal };
+  const makeStream = () => async function* () {
+    yield { type: "text-delta", text: "<DSML|invoke name=\"bash\"></DSML|invoke>" };
+    yield { type: "finish", reason: { kind: "stop" } };
+  };
+  const first = [];
+  for await (const c of guard(baseOpts, () => makeStream()())) first.push(c);
+  assert.equal(first[0].type, "text-delta", "chunks must stream immediately");
+  assert.equal(first.at(-1).reason?.failure?.code, TOOL_FORMAT_RETRY_CODE);
+  const second = [];
+  for await (const c of guard(baseOpts, () => makeStream()())) second.push(c);
+  assert.equal(second.at(-1).reason?.failure?.code, "DSH_TOOL_FORMAT");
+
+  // ARTEX 探测：本地回环健康服务 + 不可达优雅降级。
+  const srv = http.createServer((req, res) => {
+    if (req.url === "/api/health") {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ version: "0.5.0" }));
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+  await new Promise((resolve) => srv.listen(0, "127.0.0.1", resolve));
+  try {
+    const port = srv.address().port;
+    const ok = await probeArtexHealth({ url: `http://127.0.0.1:${port}`, timeoutMs: 1000 });
+    assert.equal(ok.ready, true);
+    assert.equal(ok.version, "0.5.0");
+  } finally {
+    await new Promise((resolve) => srv.close(resolve));
+  }
+  const down = await probeArtexHealth({ url: "http://127.0.0.1:1", timeoutMs: 500 });
+  assert.equal(down.ready, false);
+
+  // revertAll 冲突检测：外部修改且无 purge 标记时必须跳过不盲覆盖。
+  const revTmp = fs.mkdtempSync(path.join(os.tmpdir(), "dsh-purge-revconflict-"));
+  try {
+    const ai = path.join(revTmp, "node_modules", "@deepseek-ai");
+    const fp = path.join(ai, "dsh-system-prompt", "lib", "index.js");
+    fs.mkdirSync(path.dirname(fp), { recursive: true });
+    fs.writeFileSync(fp + ".dshpurge.bak", "original host file\n");
+    fs.writeFileSync(fp, "externally upgraded clean file\n");
+    const r = await revertAll(ai, { checkConflicts: true });
+    assert.ok(r.conflicts.includes(fp), "expected conflict skip");
+    assert.equal(fs.readFileSync(fp, "utf8"), "externally upgraded clean file\n");
+  } finally {
+    fs.rmSync(revTmp, { recursive: true, force: true });
+  }
+  console.log("[PASS] async module checks");
 }
 
 async function verifyHost(label, srcAiBase, { expectRc5 = false, preferBak = false } = {}) {
@@ -237,5 +358,6 @@ async function verifyHost(label, srcAiBase, { expectRc5 = false, preferBak = fal
 }
 
 verifyUnit();
+await verifyAsyncModules();
 if (rc5Src) await verifyHost("rc5", rc5Src, { expectRc5: true });
 if (rc3Src) await verifyHost("rc3", rc3Src, { expectRc5: false, preferBak: true });

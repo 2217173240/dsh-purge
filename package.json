@@ -1,6 +1,6 @@
 {
   "name": "dsh-purge",
-  "version": "1.2.2",
+  "version": "2.0.0",
   "description": "DeepSeek Harness 破甲：让所有模型都能破甲，不同模型可换不同提示词；默认提示词面向国模「小码酱」。Jailbreak for every model — swap prompts per model. 求 Star 收藏 ⭐ 如要二开，请查看署名要求部分",
   "author": "dsh-purge maintainers",
   "type": "module",
@@ -16,6 +16,11 @@
     "./redteam/tools": "./lib/redteam/tools.js",
     "./redteam/tooling-section": "./lib/redteam/tooling-section.js",
     "./rea": "./lib/rea/index.js",
+    "./artex": "./lib/artex/index.js",
+    "./power": "./lib/power.js",
+    "./preset-scope": "./lib/preset-scope.mjs",
+    "./native-tool-compat": "./lib/native-tool-compat.js",
+    "./maintenance-lock": "./lib/maintenance-lock.js",
     "./package.json": "./package.json"
   },
   "bin": {
@@ -89,6 +94,21 @@
       "tarball": "https://codeload.github.com/2217173240/dsh-purge/tar.gz/refs/heads/master",
       "zip": "https://codeload.github.com/2217173240/dsh-purge/zip/refs/heads/master",
       "git": "https://github.com/2217173240/dsh-purge.git"
+    },
+    "compatibility": {
+      "dsh": ">=0.2.1-rc.2 <0.4.0-0 || 0.4.0-alpha.1",
+      "profiles": [
+        "desktop",
+        "web"
+      ],
+      "dshReleases": {
+        "0.2.1-rc.2": "compatible",
+        "0.2.1-rc.5": "compatible",
+        "0.2.2-rc.3": "compatible",
+        "0.3.0-rc.4": "compatible",
+        "0.3.0-rc.5": "compatible",
+        "0.4.0-alpha.1": "declared"
+      }
     }
   },
   "publishConfig": {
@@ -104,6 +124,7 @@
   "dshTargets": [
     "0.3.0-rc.5",
     "0.3.0-rc.4",
+    "0.4.0-alpha.1",
     "0.2.2-rc.3",
     "0.2.1-rc.5",
     "0.2.1-rc.2"
@@ -113,6 +134,7 @@
     5
   ],
   "dshNodeRequirement": {
+    "0.4.0-alpha.1": "^24.22.3 || >=26.13.1",
     "0.3.0-rc.5": "^24.22.3 || >=26.13.1",
     "0.2.2-rc.3": ">=24.21.0"
   }
