@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - master
+  workflow_dispatch:
 
 permissions:
   contents: write
@@ -14,56 +15,70 @@ concurrency:
 
 jobs:
   release:
-    # fork 修复：上游原门禁写死 YuJunZhiXue/dsh-purge（该仓库已 404），
-    # 导致本 workflow 在任何仓库（含上游后来的 HunYiSage）都永远不执行。
     if: github.repository == '2217173240/dsh-purge'
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
+          fetch-tags: true
 
-      - name: Syntax-check plugin sources
-        run: |
-          # 全量 node --check：lib（含 redteam/rea）、bin、client.js
-          fail=0
-          while IFS= read -r f; do
-            node --check "$f" || fail=1
-          done < <(find lib bin -name '*.js' -o -name '*.mjs' | sort)
-          node --check client.js || fail=1
-          node --input-type=module -e "import './lib/index.js'"
-          node --input-type=module -e "import './lib/rea/index.js'"
-          exit $fail
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
 
-      - name: Publish GitHub Release
+      - name: Check whether release already exists
+        id: check
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
           version="$(node -p "require('./package.json').version")"
           tag="v${version}"
+          echo "version=${version}" >> "$GITHUB_OUTPUT"
+          echo "tag=${tag}" >> "$GITHUB_OUTPUT"
           if gh release view "$tag" >/dev/null 2>&1; then
-            echo "already published: $tag"
-            exit 0
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+            echo "Release ${tag} already published; nothing to do." >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "exists=false" >> "$GITHUB_OUTPUT"
           fi
-          first="$(head -n 1 release-notes.md | tr -d '\r')"
-          if [ "$first" != "# ${version}" ]; then
-            echo "release-notes.md 第一行必须是 # ${version}，现在是: ${first}"
-            exit 1
-          fi
+
+      - name: Run unified quality gate
+        if: steps.check.outputs.exists == 'false'
+        run: npm test
+
+      - name: Build artifacts and publish GitHub Release
+        if: steps.check.outputs.exists == 'false'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          version="${{ steps.check.outputs.version }}"
+          tag="${{ steps.check.outputs.tag }}"
+          notes_file="/tmp/release-notes-${version}.md"
+          node scripts/extract-release-notes.mjs "$version" --out "$notes_file"
+
           zip="dsh-purge-${version}.zip"
           if git rev-parse -q --verify "refs/tags/${tag}^{}" >/dev/null; then
-            commit="$(git rev-parse "refs/tags/${tag}^{}")"
-            git archive --format=zip --prefix="dsh-purge-${version}/" --output="$zip" "$commit"
-            gh release create "$tag" --title "$tag" --notes-file release-notes.md
+            ref="$(git rev-parse "refs/tags/${tag}^{}")"
           else
-            git archive --format=zip --prefix="dsh-purge-${version}/" --output="$zip" HEAD
-            args=(release create "$tag" --target "$GITHUB_SHA" --title "$tag" --notes-file release-notes.md)
-            case "$version" in
-              *beta*|*alpha*|*rc*) args+=(--prerelease) ;;
-            esac
-            gh "${args[@]}"
+            ref="HEAD"
           fi
+          git archive --format=zip --prefix="dsh-purge-${version}/" --output="$zip" "$ref"
+          tgz="$(npm pack --silent)"
           test -s "$zip"
-          gh release upload "$tag" "$zip" --clobber
-          echo "published https://github.com/${GITHUB_REPOSITORY}/releases/tag/${tag}"
+          test -s "$tgz"
+          sha256sum "$zip" "$tgz" > SHA256SUMS.txt
+          test -s SHA256SUMS.txt
+
+          args=(release create "$tag" --title "$tag" --notes-file "$notes_file")
+          if ! git rev-parse -q --verify "refs/tags/${tag}^{}" >/dev/null; then
+            args+=(--target "$GITHUB_SHA")
+          fi
+          case "$version" in
+            *beta*|*alpha*|*rc*) args+=(--prerelease) ;;
+          esac
+          gh "${args[@]}" "$zip" "$tgz" SHA256SUMS.txt
+          echo "Published https://github.com/${GITHUB_REPOSITORY}/releases/tag/${tag}" >> "$GITHUB_STEP_SUMMARY"

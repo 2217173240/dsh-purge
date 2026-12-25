@@ -5,97 +5,105 @@ on:
     branches: [master]
   pull_request:
     branches: [master]
+  schedule:
+    # 每周一 03:00 UTC 自动跑一次真实上游 @deepseek-ai/dsh 兼容回归
+    - cron: '0 3 * * 1'
   workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  # PR 之间互不干扰按 PR 分组；master 共用一个组且不取消（点2：发版主分支每个提交都要完整跑过）
   group: ci-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   check:
-    name: Syntax and smoke checks
+    name: Syntax, unit and release-gate checks
     runs-on: ubuntu-latest
     timeout-minutes: 8
+    outputs:
+      docs-only: ${{ steps.changes.outputs.docs-only }}
+      compat-needed: ${{ steps.changes.outputs.compat-needed }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
 
-      # 点3：不用 paths-ignore（被跳过的必需检查会永远卡住 PR）。
-      # 改成 job 永远执行、docs-only 时快速通过 —— 检查项状态是 success 不是 skipped。
-      - name: Detect docs-only change
-        id: docs
+      - name: Classify changed files
+        id: changes
         run: |
+          set -euo pipefail
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ] || [ "${{ github.event_name }}" = "schedule" ]; then
+            echo "docs-only=false" >> "$GITHUB_OUTPUT"
+            echo "compat-needed=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
           if [ "${{ github.event_name }}" = "pull_request" ]; then
             base="${{ github.event.pull_request.base.sha }}"
           else
-            base="$(git rev-list --max-parents=0 HEAD | tail -1)"
-            if git rev-parse -q --verify origin/master >/dev/null; then
-              base="$(git merge-base HEAD origin/master || echo "$base")"
-            fi
+            # push 事件必须对比 event.before..GITHUB_SHA；旧写法 merge-base HEAD origin/master
+            # 在 master push 时恒等于 HEAD，导致 git diff 恒空、所有校验被跳过。
+            base="${{ github.event.before }}"
           fi
-          changed="$(git diff --name-only "${base}"...HEAD 2>/dev/null | sort -u)"
-          echo "changed files:"; echo "$changed"
-          code="$(echo "$changed" | grep -vE '^(docs/|README(\.|$)|release-notes\.md|LICENSE|screenshots\.json|\.gitignore|\.npmignore)' || true)"
+
+          if [ -z "$base" ] || [ "$base" = "0000000000000000000000000000000000000000" ] || ! git cat-file -e "${base}^{commit}" 2>/dev/null; then
+            echo "base commit unavailable ($base); running full checks"
+            echo "docs-only=false" >> "$GITHUB_OUTPUT"
+            echo "compat-needed=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          changed="$(git diff --name-only "${base}"...HEAD | sort -u)"
+          echo "changed files:"
+          echo "$changed"
+
+          code="$(echo "$changed" | grep -vE '^(docs/|README(\.|$)|LICENSE|screenshots\.json|\.gitignore|\.npmignore)' || true)"
           if [ -z "$code" ]; then
             echo "docs-only=true" >> "$GITHUB_OUTPUT"
+            echo "compat-needed=false" >> "$GITHUB_OUTPUT"
             echo 'Docs-only change; code checks pass trivially.' >> "$GITHUB_STEP_SUMMARY"
-          else
-            echo "docs-only=false" >> "$GITHUB_OUTPUT"
+            exit 0
           fi
 
-      - uses: actions/setup-node@v4
-        if: steps.docs.outputs.docs-only == 'false'
+          echo "docs-only=false" >> "$GITHUB_OUTPUT"
+          if echo "$changed" | grep -qE '^(lib/core\.js|lib/anchor-match\.js|package\.json|scripts/verify-compat\.mjs|\.github/workflows/ci\.yml)$'; then
+            echo "compat-needed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "compat-needed=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: actions/setup-node@v7
+        if: steps.changes.outputs.docs-only == 'false'
         with:
-          node-version: 22
-          # 本仓库零 npm 依赖，无需依赖缓存（点4：用不上的缓存不占 10GB 配额）
+          node-version: 24
 
-      - name: Syntax-check all sources
-        if: steps.docs.outputs.docs-only == 'false'
-        run: |
-          fail=0
-          while IFS= read -r f; do
-            node --check "$f" || fail=1
-          done < <(find lib bin -name '*.js' -o -name '*.mjs' | sort)
-          node --check client.js || fail=1
-          for s in scripts/*.sh; do bash -n "$s" || fail=1; done
-          exit $fail
+      - name: Run unified CI gate (scripts/ci-check.mjs)
+        if: steps.changes.outputs.docs-only == 'false'
+        run: npm test
 
-      - name: Import smoke test
-        if: steps.docs.outputs.docs-only == 'false'
-        run: |
-          node --input-type=module -e "import './lib/index.js'; console.log('lib/index.js import OK')"
-          node --input-type=module -e "import './lib/rea/index.js'; console.log('lib/rea/index.js import OK')"
+  host-compat:
+    name: Real upstream DSH compatibility
+    needs: check
+    if: needs.check.outputs.compat-needed == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
 
-      - name: Preset composition check
-        if: steps.docs.outputs.docs-only == 'false'
-        run: |
-          # 用插件自带的 fail-closed 解析器验证两个预设可挂载。
-          # （cordis.patch.yml 是宿主 patch 格式，允许无 name 的 config 行，
-          #   不适用该解析器，由宿主装载时校验。）
-          node --input-type=module -e "
-            import { readPresetDefinition } from './lib/redteam/preset-composition.js';
-            for (const id of ['redteam', 'rea']) {
-              const def = readPresetDefinition(id, './presets/' + id + '/');
-              console.log('preset', def.id, def.name, '→', def.plugins.length, 'rows OK');
-            }
-          "
-        env:
-          DSH_HOME: /tmp/ci-dsh-home
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
 
-      - name: Install assets dry-run
-        if: steps.docs.outputs.docs-only == 'false'
+      - name: Install target @deepseek-ai/dsh and verify patches
         run: |
-          # 自举落盘冒烟：真实跑一遍 rea 资产同步，验证包内文件完整性
-          node --input-type=module -e "
-            import { installReaAssets } from './lib/rea/index.js';
-            const r = installReaAssets((m) => console.log('[boot]', m));
-            if (r.preset < 1 || r.skills < 1) { console.error('assets missing:', JSON.stringify(r)); process.exit(1); }
-            console.log('assets OK:', r.preset, 'preset files,', r.skills, 'skills,', r.setup);
-          "
-        env:
-          DSH_HOME: /tmp/ci-dsh-home
+          set -euo pipefail
+          target="$(node -p "require('./package.json').dshTarget")"
+          echo "Verifying against @deepseek-ai/dsh@${target}"
+          work="$(mktemp -d)"
+          trap 'rm -rf "$work"' EXIT
+          printf '{"name":"ci-dsh-compat","private":true}\n' > "$work/package.json"
+          npm --prefix "$work" install --no-audit --no-fund --ignore-scripts --legacy-peer-deps --no-save "@deepseek-ai/dsh@${target}"
+          node scripts/verify-compat.mjs --rc5 "$work/node_modules/@deepseek-ai"
+          echo "Verified real @deepseek-ai/dsh@${target}: apply + syntax + idempotency + exact revert PASS" >> "$GITHUB_STEP_SUMMARY"

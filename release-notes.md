@@ -1,3 +1,29 @@
+# 2.0.0
+
+## 中文
+
+- 版本 **2.0.0**：适配官方 **DSH `0.3.0-rc.5` / Cordis `4.2.1` / 宿主协议 `5` / Node `24.22.3`**（兼容 `0.2.2-rc.3` 与 `0.4.0-alpha.1`），并集成社区高完成度工程模块与 REA/ARTEX 协同能力。
+- **核心兼容**：
+  - `#40` 适配 `dsh-system-prompt` 新 `presentation.sections = [completeSection]` 覆写路径，`#55` 迁移至 `systemUpdates()` 仅在 `dsh-purge` 段落变化时触发首节点重建。
+  - `#60` 支持更名后的 `dsh-tool-registry-ptc`，`#62` 动态解析 `dsh-tools/lib/pipeline.js` 的 `./shared-<hash>.js` chunk 并严守用户拒绝/取消分支，`#72` 适配 `0.3.0-rc.5` 桌面版 `dsh-llm-deepseek`。
+  - `#56` / `#77` 适配新版压缩前端包并增加跨补丁函数存在性守卫；`#80` / `#87` / `#88` 在新版原生处理后自动标 `na`。
+  - 新增 `liveHostTargets()`（mtime+size 缓存，热更新无需重启）与 `readHostProtocolVersion()`。
+- **工程化与性能**：
+  - 新增 `lib/power.js`（400ms mtime 总开关，`/purge power` 免重启切换）、`lib/preset-scope.mjs`（fail-closed `presetMode`、会话排除与 `layers` 分层控制）、`lib/native-tool-compat.js`（流式 DSML 泄漏单次重试守卫，不破坏 TTFT/TPS）、`lib/maintenance-lock.js`（PID + 启动时间维护互斥锁）与 `revertAll` 冲突检测。
+  - 新增 `lib/artex/index.js`（局部降级 `/api/health` 探测与证据交接包）并将 REA MCP 升级至 `rea-agents@7.2.0`。
+  - `lib/anchor-match.js` 改为单遍偏移记号化与全大写常量预筛，`drift-report.mjs` 实测提速 **7.7×**（16.47s → 2.13s）；高频逐轮日志收敛到 `verbose` 模式。
+  - 按 Unhobbling 实践精简 booster 措辞，关闭预设 `anchorGate` 脚手架与首轮 `maxTokens` 硬上限。
+- **一键应用与 CI/CD**：
+  - 新增 `scripts/one-click.sh`（含 macOS 首启 Gatekeeper 密封包护栏与 `--link` 收敛）、`scripts/verify-compat.mjs`、`scripts/ci-check.mjs` 与 `scripts/extract-release-notes.mjs`。
+  - 修复 CI `push` 场景 `docs-only` 误判跳过全部校验的问题，新增真实上游 `@deepseek-ai/dsh` 自动兼容回归与 `.zip` / `.tgz` / `SHA256SUMS.txt` 发布产物。
+
+## English
+
+- **2.0.0**: Full adaptation for official **DSH `0.3.0-rc.5` / Cordis `4.2.1` / Host Protocol `5` / Node `24.22.3`** (keeping compatibility with `0.2.2-rc.3` and declaring `0.4.0-alpha.1`), plus modular upgrades and REA/ARTEX integration.
+- **Compatibility**: Updated `#40`, `#55`, `#56`, `#60`, `#62`, `#72`, `#77`, `#80`, `#87`, `#88`; added dynamic `./shared-<hash>.js` chunk resolution, live `package.json` target loading, and host protocol detection.
+- **Engineering & performance**: Added `lib/power.js`, `lib/preset-scope.mjs`, `lib/native-tool-compat.js`, `lib/maintenance-lock.js`, `lib/artex/index.js`, `revertAll` conflict checks, single-pass `anchor-match.js` (7.7× faster `drift-report`), `rea-agents@7.2.0`, and unhobbling prompt/preset cleanup.
+- **One-click & CI/CD**: Added `scripts/one-click.sh` (with macOS Gatekeeper unseal guard), `scripts/ci-check.mjs`, `scripts/verify-compat.mjs`, real upstream `@deepseek-ai/dsh` CI compatibility job, and per-version release note extraction with `.zip` + `.tgz` + `SHA256SUMS.txt`.
+
 # 1.2.1
 
 ## 中文
