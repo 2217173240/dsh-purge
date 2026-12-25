@@ -1,6 +1,6 @@
 {
   "name": "dsh-purge",
-  "version": "1.2.1",
+  "version": "1.2.2",
   "description": "DeepSeek Harness 破甲：让所有模型都能破甲，不同模型可换不同提示词；默认提示词面向国模「小码酱」。Jailbreak for every model — swap prompts per model. 求 Star 收藏 ⭐ 如要二开，请查看署名要求部分",
   "author": "dsh-purge maintainers",
   "type": "module",
@@ -39,7 +39,11 @@
   ],
   "scripts": {
     "embed-prompt": "node scripts/embed-default-prompt.mjs",
-    "build:client": "node scripts/build-client.mjs"
+    "build:client": "node scripts/build-client.mjs",
+    "apply": "sh scripts/one-click.sh",
+    "apply:dry": "sh scripts/one-click.sh --dry-run",
+    "drift": "node scripts/drift-report.mjs",
+    "verify:compat": "node scripts/verify-compat.mjs"
   },
   "license": "Apache-2.0",
   "keywords": [
@@ -91,15 +95,25 @@
     "access": "public"
   },
   "peerDependencies": {
-    "@deepseek-ai/cordis": "^4.0.1"
+    "@deepseek-ai/cordis": ">=4.0.1 <5"
   },
   "engines": {
-    "node": ">=18"
+    "node": ">=22.5.0"
   },
-  "dshTarget": "0.2.2-rc.3",
+  "dshTarget": "0.3.0-rc.5",
   "dshTargets": [
+    "0.3.0-rc.5",
+    "0.3.0-rc.4",
     "0.2.2-rc.3",
     "0.2.1-rc.5",
     "0.2.1-rc.2"
-  ]
+  ],
+  "dshProtocolVersions": [
+    4,
+    5
+  ],
+  "dshNodeRequirement": {
+    "0.3.0-rc.5": "^24.22.3 || >=26.13.1",
+    "0.2.2-rc.3": ">=24.21.0"
+  }
 }

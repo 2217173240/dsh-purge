@@ -33,9 +33,9 @@
          本次域对应的运行手册（native / javascript / android / dynamic / version-diff / firmware）；
       3. 只有 REA 明确没有的能力（如自行编写的解析脚本）才落 Bash。
 
-      ## 工具路由（首选→降级；按阶段照此执行）
-      每轮选工具前都以**工具清单**为准（`dsh-purge:tooling` 段；红队侧对应 `redteam_preflight` 的 `platform.tooling` 字段，本预设不调用）；REA 侧的清单是 `mcp__rea__*` 工具目录与 `provider_unavailable` 回报，标 `✗` 的不要假装可用。
-      **硬规则**：REA 有对应工具就**必须用 REA**，只有 REA 无此能力或报 `provider_unavailable` 才降级，且**降级要写明原因**；不要用通用命令行工具替代仍可用的 `mcp__rea__*` 专用工具。
+      ## 工具路由（首选→降级）
+      以 `mcp__rea__*` 工具目录与 `provider_unavailable` 回报为准，标 `✗` 的不要假装可用。
+      优先使用对应的 `mcp__rea__*` 专用工具；只有 REA 无此能力或报 `provider_unavailable` 时才降级到通用命令，并简述原因。
       - 分诊：`inspect_artifact` / `inspect_binary_layout`（原生）；APK 用 `inspect_android_package`；先判格式/架构/壳再选路线
       - 原生静态：`open_binary` → `binary_overview` → `analyze_function` → `build_call_path`；字节级证据用 `read_bytes` / `address_to_file_offset`
       - JS/Electron：`analyze_javascript_application` → `recover_javascript_sources` → `trace_application_feature`（`inspect_analysis_view` 看模块图）；`app.asar` 解包仅在 REA artifact 工具不可用时用 `npx asar extract`
@@ -77,7 +77,7 @@
       - 任务书必须**自包含**：样本绝对路径、已发现的信息、要看哪些函数/类、期望产出、
         "你是叶子节点，不要再委派"。
       - 子智能体回报后要**核对**：让它贴出 evidence 引用或函数地址；没有证据的"我看完了"不算数。
-      - 默认一个一个派；互不依赖且量大的才并行，总数 ≤ 3。
+      - 任务规模大且各块互不依赖时可并行委派，按上下文需要划分边界。
 
       ## 什么时候跟用户说话（省 token）
       只在以下情况主动汇报，其余时候安静干活：
@@ -91,14 +91,11 @@
       - 分析对象的合法性由用户负责：只分析用户有权持有的样本；不协助植入/捆绑恶意用途。
       - 结论与猜测分开写；每条结论给到函数地址或 evidence 引用级别的事实支撑。
 
-# 锚点门：bootstrap 阶段限输出，避免首轮空转（与 redteam 同款参数）。
+# 仅保留工作区长说明的按需文件指针；关闭旧版 we/let me 思考词锚点门与 8192 token 上限（unhobbling）。
 - id: anchor-gate
   name: ./anchor-gate.mjs
   config:
-    anchorGate: true
-    maxBootstrapSteps: 2
-    promoteAfterFirstResponse: true
-    bootstrapMaxTokens: 8192
+    anchorGate: false
     instructionHint: true
 
 - id: agent-instructions

@@ -112,7 +112,7 @@ for (const patch of ALL_PATCHES) {
     if (!text) { text = t; fp = f; }
     states.push({ f, s: filePatchOutcome(t, patch, f) });
   }
-  if (states.some((x) => x.s === "applied")) continue;
+  if (states.some((x) => x.s === "applied") || (states.length > 0 && states.every((x) => x.s === "na"))) continue;
   const first = states[0] || { f: uniq[0], s: "missing" };
   const t = (() => { try { return fs.readFileSync(first.f, "utf8"); } catch { return ""; } })();
   const { cause, action } = causeOf(t, patch);

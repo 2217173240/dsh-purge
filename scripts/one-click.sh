@@ -1,0 +1,105 @@
+#!/bin/sh
+# one-click.sh —— 一键体检、快照、收敛副本、漂移检测与应用补丁（幂等）
+#
+# 用法:
+#   sh scripts/one-click.sh [选项]
+#     --profile <name>   目标 profile（默认 desktop）
+#     --host <aiBase>    指定 @deepseek-ai 宿主目录（默认自动探测）
+#     --link             用符号链接将 profile/node_modules/dsh-purge 指向本仓库
+#     --copy             用完整镜像复制同步（默认）
+#     --dry-run          只做体检、版本兼容检查与漂移报告，不写盘
+#     --check            同 --dry-run
+#     --skip-snapshot    跳过 apply 前快照
+#     --help             显示帮助
+set -eu
+
+REPO="$(cd "$(dirname "$0")/.." && pwd)"
+DSH_HOME_DIR="${DSH_HOME:-$HOME/.dsh}"
+PROFILE="desktop"
+HOST_ARG=""
+SYNC_MODE="copy"
+DRY_RUN=0
+SKIP_SNAPSHOT=0
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --profile) PROFILE="${2:?--profile 需要参数}"; shift 2 ;;
+    --host) HOST_ARG="${2:?--host 需要参数}"; shift 2 ;;
+    --link) SYNC_MODE="link"; shift ;;
+    --copy) SYNC_MODE="copy"; shift ;;
+    --dry-run|--check) DRY_RUN=1; shift ;;
+    --skip-snapshot) SKIP_SNAPSHOT=1; shift ;;
+    -h|--help)
+      sed -n '2,12p' "$0" | sed 's/^# \{0,1\}//'
+      exit 0
+      ;;
+    *)
+      echo "未知参数: $1" >&2
+      exit 2
+      ;;
+  esac
+done
+
+echo "== dsh-purge one-click =="
+echo "repo:    $REPO"
+echo "profile: $PROFILE"
+echo "mode:    $([ "$DRY_RUN" -eq 1 ] && echo dry-run || echo apply) / sync=$SYNC_MODE"
+
+# 1. 环境与版本对齐检查
+node --input-type=module -e '
+import fs from "node:fs";
+import * as core from "'"$REPO"'/lib/core.js";
+const aiBase = "'"$HOST_ARG"'" || core.findAiBase() || "";
+const compat = aiBase ? core.hostCompat(aiBase) : { known: false, ok: null, host: "", target: core.liveHostTargets().join(" / "), protocol: null, protocolOk: null };
+let cordisVer = "";
+try { if (aiBase) cordisVer = JSON.parse(fs.readFileSync(aiBase + "/cordis/package.json", "utf8")).version || ""; } catch {}
+console.log("node:    " + process.version);
+console.log("host:    " + (aiBase || "(not found)"));
+console.log("dsh:     " + (compat.host || "unknown") + " (targets: " + compat.target + ", ok=" + compat.ok + ")");
+console.log("cordis:  " + (cordisVer || "unknown"));
+console.log("proto:   " + (compat.protocol ?? "n/a") + (compat.protocolOk === null ? "" : " (ok=" + compat.protocolOk + ")"));
+'
+
+# 2. 漂移体检
+echo ""
+echo "== drift report =="
+if [ -n "$HOST_ARG" ]; then
+  node "$REPO/scripts/drift-report.mjs" "$HOST_ARG"
+else
+  node "$REPO/scripts/drift-report.mjs"
+fi
+
+if [ "$DRY_RUN" -eq 1 ]; then
+  echo ""
+  echo "dry-run 完成：未修改宿主或 profile 文件。"
+  exit 0
+fi
+
+# 3. 同步 / 收敛 profile 副本
+echo ""
+echo "== sync profile =="
+if [ -d "$DSH_HOME_DIR/profiles/$PROFILE/node_modules" ]; then
+  sh "$REPO/scripts/sync-installed.sh" "$PROFILE" "--$SYNC_MODE"
+else
+  echo "跳过 sync：未找到 $DSH_HOME_DIR/profiles/$PROFILE/node_modules"
+fi
+
+# 4. 快照（仅在尚未拍过当前宿主版本快照且未指定 --skip-snapshot 时）
+if [ "$SKIP_SNAPSHOT" -eq 0 ]; then
+  echo ""
+  echo "== snapshot host =="
+  if [ -n "$HOST_ARG" ]; then
+    node "$REPO/scripts/snapshot-host.mjs" "$HOST_ARG"
+  else
+    node "$REPO/scripts/snapshot-host.mjs"
+  fi
+fi
+
+# 5. 应用清洗（幂等，自动备份 + 写后语法校验 + 失败单文件回滚）
+echo ""
+echo "== apply patches =="
+if [ -n "$HOST_ARG" ]; then
+  DSH_BASE="$HOST_ARG" node "$REPO/bin/dsh-purge.js" --apply
+else
+  node "$REPO/bin/dsh-purge.js" --apply
+fi
