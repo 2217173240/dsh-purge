@@ -9,6 +9,7 @@
 #     --copy             用完整镜像复制同步（默认）
 #     --dry-run          只做体检、版本兼容检查与漂移报告，不写盘
 #     --check            同 --dry-run
+#     --unseal           macOS 上显式允许 CLI 直接解包密封 app.asar（仅在首次打开通过 Gatekeeper 之后使用）
 #     --skip-snapshot    跳过 apply 前快照
 #     --help             显示帮助
 set -eu
@@ -20,6 +21,7 @@ HOST_ARG=""
 SYNC_MODE="auto"
 DRY_RUN=0
 SKIP_SNAPSHOT=0
+ALLOW_UNSEAL=0
 
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -28,6 +30,7 @@ while [ $# -gt 0 ]; do
     --link) SYNC_MODE="link"; shift ;;
     --copy) SYNC_MODE="copy"; shift ;;
     --dry-run|--check) DRY_RUN=1; shift ;;
+    --unseal) ALLOW_UNSEAL=1; shift ;;
     --skip-snapshot) SKIP_SNAPSHOT=1; shift ;;
     -h|--help)
       sed -n '2,12p' "$0" | sed 's/^# \{0,1\}//'
@@ -104,13 +107,18 @@ else
   echo "跳过 sync：未找到 $DSH_HOME_DIR/profiles/$PROFILE/node_modules"
 fi
 
-# 4. 密封桌面端自动解包（仅当未指定 --host 且 app.asar 仍在时触发）
+# 4. 密封桌面端解包护栏：macOS 上新装/升级后的 .app 必须先在密封态启动一次通过 Gatekeeper，
+#    未通过首启核验前直接解包 app.asar 会破坏 _CodeSignature 并触发「已损坏，无法打开」。
 if [ -z "$HOST_ARG" ]; then
-  node --input-type=module -e '
+  ALLOW_UNSEAL="$ALLOW_UNSEAL" node --input-type=module -e '
 import fs from "node:fs";
 import * as core from "'"$REPO"'/lib/core.js";
 import { renameAsarAside } from "'"$REPO"'/lib/extract-asar.js";
 if (core.desktopAsarStillSealed()) {
+  if (process.platform === "darwin" && process.env.ALLOW_UNSEAL !== "1") {
+    console.error("[gatekeeper] 检测到 macOS 密封 app.asar：请先正常打开一次 DeepSeek Harness 通过系统首启公证核验，然后在应用内 dsh-purge 面板点「应用」，或确认首启通过后再加 --unseal 执行。");
+    process.exit(2);
+  }
   const res = await core.openSealedDesktopHost({ forApply: true });
   if (res.extracted && res.archive) core.writeUnpackedAsarStamp(res.archive);
   if (res.asar && fs.existsSync(res.asar)) renameAsarAside(res.asar);
